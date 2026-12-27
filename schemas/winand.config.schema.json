@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://winand.dev",
+  "title": "WinAnd Application Configuration",
+  "description": "Hierarchical JSONC configuration for standalone WinAnd Windows executables.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional path or URL to the WinAnd JSON schema."
+    },
+    "parent": {
+      "type": "string",
+      "description": "Relative or absolute path to a base .config file to inherit and deep-merge from."
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "winandsys": {
+          "type": "string",
+          "description": "Path to the WinAndSys runtime directory, absolute or relative to this configuration file."
+        },
+        "webview": {
+          "type": "string",
+          "enum": [
+            "webview2",
+            "aosp"
+          ],
+          "default": "webview2",
+          "description": "WebView backend: native Edge WebView2 or upstream AOSP WebView."
+        },
+        "codecs": {
+          "type": "string",
+          "enum": [
+            "mf",
+            "aosp"
+          ],
+          "default": "mf",
+          "description": "Hardware media codec backend: Windows Media Foundation or software AOSP."
+        },
+        "optimization": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "ART compilation controls. Defaults enable full compilation: AOT (verified app OAT cache; generated in the background after the first frame on a miss, compiled app methods on later launches) and JIT at ART's default threshold. Set mode to \"interpreted\" or aot/jit to false to opt out.",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "interpreted",
+                "aot"
+              ],
+              "default": "aot",
+              "description": "Legacy mode selector: \"aot\" enables the verified app OAT path; \"interpreted\" disables all compiled execution unless aot/jit are set explicitly."
+            },
+            "aot": {
+              "type": "boolean",
+              "default": true,
+              "description": "Prepare a verified app OAT cache entry; compiled app method execution is not yet verified with stock ART."
+            },
+            "jit": {
+              "type": "boolean",
+              "default": true,
+              "description": "Request ART JIT compilation for app methods; compiled execution is experimental and unverified. Downgraded automatically under a debugger unless set explicitly."
+            },
+            "jit_threshold": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535,
+              "description": "JIT compilation threshold; omit for the ART default (compile after warmup), 0 compiles at first use. Requires jit=true."
+            },
+            "cache_directory": {
+              "type": "string",
+              "description": "Absolute path to the app OAT cache directory (default: <data root>/dalvik-cache)."
+            }
+          }
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 320,
+          "default": 1280
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 240,
+          "default": 720
+        },
+        "custom_caption": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "fs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mounts": {
+          "type": "object",
+          "description": "Map of POSIX virtual paths (e.g., '/sdcard/Download') to Windows host directories.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "bionic": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-app Bionic (Android libc) exposure controls. WinAnd is honest by default: the guest sees the real Windows host (all drives under /mnt, real /proc entries, real hostname/identity, full network). Each key below selectively hides or overrides part of that exposure. Omitting a key keeps the honest default.",
+      "properties": {
+        "fileMapping": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Guest-path to host-directory mapping overrides on top of the built-in mounts. Omitted: built-in mounts only (/sdcard, /data/user/0, /system, /tmp, plus /mnt/<drive> for every host drive). Keys are absolute guest paths; values are Windows host directories (absolute, or relative to the config file)."
+        },
+        "mountMntDrives": {
+          "type": "boolean",
+          "default": true,
+          "description": "Default true: every host drive is exposed as /mnt/<drive>. Set false to selectively hide the /mnt drive tree from this app."
+        },
+        "processVisibility": {
+          "type": "string",
+          "enum": [
+            "host",
+            "guest",
+            "hidden"
+          ],
+          "default": "host",
+          "description": "Default 'host' (honest): /proc/<pid> answers for the real host process. 'guest' restricts /proc/<pid> to this guest (WinAnd runtime) process only, i.e. /proc/self. 'hidden' hides /proc/<pid> entries entirely.",
+          "title": "Process visibility"
+        },
+        "uid": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "description": "Default: the synthetic guest app id (10000). Set to override the uid reported by getuid() family."
+        },
+        "gid": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "description": "Default: the synthetic guest app id (10000). Set to override the gid reported by getgid() family."
+        },
+        "hostname": {
+          "type": "string",
+          "description": "Default: the real Windows computer name. Set to spoof the guest hostname."
+        },
+        "unameRelease": {
+          "type": "string",
+          "description": "Default: the WinAnd baseline release string. Set to spoof uname()."
+        },
+        "allowExec": {
+          "type": "boolean",
+          "default": false,
+          "description": "Default false. WinAnd has no guest exec backend yet, so exec still returns ENOSYS; the flag records intent for future backends."
+        },
+        "allowFork": {
+          "type": "boolean",
+          "default": false,
+          "description": "Default false. WinAnd has no guest fork backend yet; see allowExec note."
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Network exposure toggles. Defaults are honest (loopback and LAN both allowed); set either to false to selectively block that traffic.",
+          "properties": {
+            "allowLoopback": {
+              "type": "boolean",
+              "default": true,
+              "description": "Default true. Set false to block loopback sockets for this app."
+            },
+            "allowLan": {
+              "type": "boolean",
+              "default": true,
+              "description": "Default true. Set false to block non-loopback sockets for this app."
+            }
+          }
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra guest environment variables published to the Bionic environment block (in addition to inherited host variables, which stay visible by default)."
+        }
+      }
+    }
+  }
+}
