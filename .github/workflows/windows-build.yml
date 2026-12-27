@@ -1,0 +1,95 @@
+# CI Windows untuk fork WinAnd (patch WATLS prepared control-flow).
+# Build source-only + ctest penuh di windows-2022, pola mengikuti
+# workflow upstream devtools-windows.yml.
+name: Windows build + ctest
+
+on:
+  workflow_dispatch:
+    inputs:
+      aosp_staging:
+        description: 'Stage AOSP image juga (lambat, unduh image Cuttlefish)'
+        type: boolean
+        default: false
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  winand:
+    name: WinAnd build + ctest
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk bebas
+        shell: pwsh
+        run: Get-PSDrive C | Format-Table Used, Free
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Versi toolchain
+        shell: pwsh
+        run: |
+          cmake --version
+          ninja --version
+          clang-cl --version
+
+      - name: Configure WinAnd (source-only)
+        if: ${{ !inputs.aosp_staging }}
+        shell: pwsh
+        run: |
+          cmake -S . -B build/winand -G Ninja `
+            -DCMAKE_BUILD_TYPE=Debug `
+            -DCMAKE_C_COMPILER=clang-cl `
+            -DCMAKE_CXX_COMPILER=clang-cl `
+            -DWINAND_FETCH_AOSP_PREBUILTS=OFF `
+            -DWINAND_PATCHED_ART_DIR="" `
+            -DWINAND_UNPATCHED_ART_DIR=""
+
+      - name: Configure WinAnd (dengan AOSP staging)
+        if: ${{ inputs.aosp_staging }}
+        shell: pwsh
+        run: cmake --preset ninja-clang-cl-debug
+
+      - name: Build WinAnd
+        shell: pwsh
+        run: cmake --build build/winand --parallel
+
+      - name: Test WinAnd (ctest penuh)
+        shell: pwsh
+        run: ctest --test-dir build/winand --output-on-failure --timeout 300
+
+      - name: Kumpulkan artifact
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifact/winand | Out-Null
+          Get-ChildItem "build/winand" -Recurse -Include *.exe, *.dll |
+            Where-Object { $_.FullName -notmatch '\\android\\' } |
+            Copy-Item -Destination artifact/winand -Force
+          if (Test-Path "build/winand/Testing") {
+            Copy-Item "build/winand/Testing" artifact/winand/Testing -Recurse -Force
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: winand-windows${{ inputs.aosp_staging && '-aosp' || '-source-only' }}
+          path: artifact/winand
+          retention-days: 14
+          if-no-files-found: warn
