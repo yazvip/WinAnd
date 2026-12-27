@@ -1,7 +1,6 @@
 #pragma once
 
 #include "elf_export_index.h"
-#include "prepared_control_flow_site.h"
 
 #include <array>
 #include <span>
@@ -182,14 +181,6 @@ public:
             std::uint64_t size = 0;
         };
         std::vector<GuestCodeRange> guest_code_ranges;
-        // Prepared-plan site tables, carried so restore re-applies the
-        // same fail-closed coverage fence and eager control-flow dispatch
-        // publication as pristine loading instead of trusting provenance.
-        std::vector<PreparedSiteSpan> gs_sites;
-        std::vector<PreparedSiteSpan> fs_sites;
-        std::vector<PreparedSiteSpan> syscall_sites;
-        std::vector<FusedSyscallSite> fused_syscalls;
-        std::vector<PreparedControlFlowSite> prepared_control_flow_sites;
         std::vector<SymbolInfo> objects;
         std::vector<std::pair<std::string, std::uint64_t>> tls_symbols;
         std::uint64_t entry_point_offset = UINT64_MAX;
@@ -220,9 +211,7 @@ public:
                    std::span<const FusedSyscallSite> fused_syscalls = {},
                    bool syscall_direct = false,
                    std::optional<std::uint64_t> preferred_base = std::nullopt,
-                   SnapshotCapture* capture = nullptr,
-                   std::span<const PreparedControlFlowSite>
-                       prepared_control_flow = {});
+                   SnapshotCapture* capture = nullptr);
     // Restore an image from a SnapshotCapture taken by a prior load. The
     // allocation must land exactly at restore_base; intra-image absolute
     // pointers are delta-adjusted by (restore_base - capture_base), and
@@ -270,21 +259,6 @@ public:
 
 private:
     void Release() noexcept;
-    // Fail-closed prepared-plan admission fence, run after guest code
-    // ranges are registered: every TLS GS/FS, standalone syscall, fused
-    // syscall, and control-flow site must lie inside a registered range,
-    // and ranges owning FS/GS control-flow sites have their shadow (UD2
-    // gate to DispatchGuestControlFlow) published eagerly. Throws with
-    // the exact uncovered site address; the image is not usable then.
-    // Site spans are guest virtual-address offsets; TLS spans carry the
-    // validated instruction size when the plan provides it.
-    void EnforcePreparedSiteCoverage(
-        std::span<const PreparedSiteSpan> gs_sites,
-        std::span<const PreparedSiteSpan> fs_sites,
-        std::span<const PreparedSiteSpan> syscall_sites,
-        std::span<const PreparedSiteSpan> fused_syscalls,
-        std::span<const PreparedControlFlowSite> control_flow_sites,
-        bool publish_dispatch = true);
     // Registers one shadow thunk (guest site at `site_offset` within this
     // image, emitted at guest offset `thunk_offset`) for shadow-PC
     // reconstruction; also records it into `capture` when non-null.

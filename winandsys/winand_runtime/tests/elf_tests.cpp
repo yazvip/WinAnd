@@ -898,34 +898,6 @@ static void check_bundle_round_trip(const winand::PackageFile& main_file,
         winand_guest_jit_call_end();
     }
 
-    // Seed the dependency capture with one site in every prepared-plan
-    // table, all inside the GS-call fixture's registered range, so the
-    // bundle round-trip below proves the v10 site tables survive exactly
-    // and restore re-applies the fence plus eager dispatch publication.
-    {
-        const auto* const bundle_caller =
-            dependency->FindFunction("elf_gs_call_fixture");
-        if (!bundle_caller)
-            throw std::runtime_error(
-                "Missing bundle prepared-site fixture");
-        const auto bundle_caller_offset =
-            reinterpret_cast<uintptr_t>(bundle_caller) -
-            reinterpret_cast<uintptr_t>(dependency->MappingBase());
-        dependency_capture.gs_sites = {{bundle_caller_offset, 8}};
-        dependency_capture.fs_sites = {{bundle_caller_offset, 8}};
-        dependency_capture.syscall_sites = {{bundle_caller_offset, 2}};
-        dependency_capture.fused_syscalls = {{bundle_caller_offset, 39}};
-        winand::elf::PreparedControlFlowSite bundle_site{};
-        bundle_site.address = bundle_caller_offset;
-        bundle_site.kind = 1; // call
-        bundle_site.instruction_size = 8;
-        bundle_site.flags =
-            winand::elf::PreparedControlFlowSite::kGsOverrideFlag;
-        bundle_site.original = {0x65, 0xff, 0x14, 0x25,
-                                0x08, 0x00, 0x00, 0x00};
-        dependency_capture.prepared_control_flow_sites = {bundle_site};
-    }
-
     winand::elf::BundleData data;
     data.canonical_base = capture_base;
     data.arena_size = slot * 2;
@@ -982,16 +954,15 @@ static void check_bundle_round_trip(const winand::PackageFile& main_file,
         if (written.bytes().size() < 8)
             throw std::runtime_error("Written framework bundle header is truncated");
         std::memcpy(&version, written.bytes().data() + 4, sizeof(version));
-        if (version != 10)
-            throw std::runtime_error("Framework bundle writer did not emit WFB1 version 10");
+        if (version != 9)
+            throw std::runtime_error("Framework bundle writer did not emit WFB1 version 9");
     }
 
-    // The v10 bundle contract stores complete canonical image layouts and
-    // the prepared-plan site tables; older
+    // The v9 bundle contract stores complete canonical image layouts; older
     // snapshots do not have directly mappable full-image payloads.
     {
         const winand::PackageFile source(bundle_path);
-        for (const std::uint32_t legacy_version : {3u, 4u, 5u, 6u, 7u, 8u, 9u}) {
+        for (const std::uint32_t legacy_version : {3u, 4u, 5u, 6u, 7u, 8u}) {
             std::vector<char> legacy(source.bytes().begin(), source.bytes().end());
             std::memcpy(legacy.data() + 4, &legacy_version, sizeof(legacy_version));
             const auto legacy_path = bundle_path.wstring() +
@@ -1025,74 +996,24 @@ static void check_bundle_round_trip(const winand::PackageFile& main_file,
             entry->payload_size % (64 * 1024) != 0 ||
             !bundle.Materialize(*entry, error) ||
             entry->capture.segment_bytes != expected->segment_bytes)
-            throw std::runtime_error("WFB1 v10 full-image payload did not round-trip");
+            throw std::runtime_error("WFB1 v9 full-image payload did not round-trip");
     }
     const auto* bundled_main = bundle.Find("elf_fixture.so");
     if (!bundled_main || bundled_main->capture.guest_code_ranges.size() !=
             main_capture.guest_code_ranges.size())
-        throw std::runtime_error("WFB1 v10 did not round-trip local WUGE code ranges");
+        throw std::runtime_error("WFB1 v9 did not round-trip local WUGE code ranges");
     if (!bundled_main->capture.admission.IsValid() ||
         !bundled_main->capture.admission.MatchesSourceDigest(bundled_main->original_sha256) ||
         bundled_main->capture.admission.TlsPlanSha256() ==
             std::array<unsigned char, 32>{} ||
         bundled_main->capture.admission.SyscallPlanSha256() ==
             std::array<unsigned char, 32>{})
-        throw std::runtime_error("WFB1 v10 did not preserve WUGE admission provenance");
+        throw std::runtime_error("WFB1 v9 did not preserve WUGE admission provenance");
     for (size_t index = 0; index < main_capture.guest_code_ranges.size(); ++index) {
         const auto& expected = main_capture.guest_code_ranges[index];
         const auto& actual = bundled_main->capture.guest_code_ranges[index];
         if (actual.offset != expected.offset || actual.size != expected.size)
-            throw std::runtime_error("WFB1 v10 changed a local WUGE code range");
-    }
-    // All four prepared-plan site tables must round-trip exactly; a writer
-    // or parser that drops or mutates a table fails here instead of
-    // silently restoring without the admission fence's inputs.
-    {
-        const auto* const bundled_dependency =
-            bundle.Find("elf_dependency.so");
-        if (!bundled_dependency)
-            throw std::runtime_error("Test bundle lost its dependency image");
-        const auto& expected = dependency_capture;
-        const auto& actual = bundled_dependency->capture;
-        const auto spans_equal = [](const auto& left, const auto& right) {
-            return left.size() == right.size() &&
-                std::equal(left.begin(), left.end(), right.begin(),
-                           [](const auto& a, const auto& b) {
-                               return a.address == b.address &&
-                                      a.size == b.size;
-                           });
-        };
-        if (!spans_equal(actual.gs_sites, expected.gs_sites) ||
-            !spans_equal(actual.fs_sites, expected.fs_sites) ||
-            !spans_equal(actual.syscall_sites, expected.syscall_sites))
-            throw std::runtime_error(
-                "WFB1 v10 did not round-trip prepared TLS/syscall sites");
-        if (actual.fused_syscalls.size() !=
-                expected.fused_syscalls.size() ||
-            !std::equal(actual.fused_syscalls.begin(),
-                        actual.fused_syscalls.end(),
-                        expected.fused_syscalls.begin(),
-                        [](const auto& a, const auto& b) {
-                            return a.address == b.address &&
-                                   a.number == b.number;
-                        }))
-            throw std::runtime_error(
-                "WFB1 v10 did not round-trip fused syscall sites");
-        if (actual.prepared_control_flow_sites.size() !=
-                expected.prepared_control_flow_sites.size() ||
-            !std::equal(actual.prepared_control_flow_sites.begin(),
-                        actual.prepared_control_flow_sites.end(),
-                        expected.prepared_control_flow_sites.begin(),
-                        [](const auto& a, const auto& b) {
-                            return a.address == b.address &&
-                                   a.kind == b.kind &&
-                                   a.instruction_size ==
-                                       b.instruction_size &&
-                                   a.flags == b.flags &&
-                                   a.original == b.original;
-                        }))
-            throw std::runtime_error(
-                "WFB1 v10 did not round-trip control-flow sites");
+            throw std::runtime_error("WFB1 v9 changed a local WUGE code range");
     }
 
     std::wstring arena_error;
@@ -1264,96 +1185,6 @@ static void check_code_source_immutability(const winand::PackageFile& file) {
     if (!second_function || reinterpret_cast<Fixture>(second_function)() != 17 ||
         reinterpret_cast<Fixture>(original_function)() != 17)
         throw std::runtime_error("Loading another ELF image changed executable source behavior");
-}
-
-static void check_prepared_control_flow_dispatch(const winand::PackageFile& file) {
-    using Image = winand::elf::Image;
-    using Load = uintptr_t (BIONIC_CALL *)();
-    const Image probe(file.bytes(), AdmitForTest(file.bytes()));
-    const auto* caller = probe.FindFunction("elf_gs_call_fixture");
-    const auto* target = probe.FindFunction("elf_gs_call_target");
-    Image::AddressInfo location{};
-    if (!caller || !target || !probe.DescribeAddress(caller, location))
-        throw std::runtime_error("Missing prepared control-flow fixture");
-    const auto caller_offset = reinterpret_cast<uintptr_t>(caller) -
-        reinterpret_cast<uintptr_t>(location.base);
-
-    // A WATLS007-style GS call site inside a registered range is consumed:
-    // load publishes the owning shadow dispatch eagerly and the call
-    // resolves its target from the guest GS base, returning through the
-    // generation lease protocol.
-    winand::elf::PreparedControlFlowSite site{};
-    site.address = caller_offset;
-    site.kind = 1; // call
-    site.instruction_size = 8;
-    site.flags = winand::elf::PreparedControlFlowSite::kGsOverrideFlag;
-    site.original = {0x65, 0xff, 0x14, 0x25, 0x08, 0x00, 0x00, 0x00};
-    const std::vector<winand::elf::PreparedControlFlowSite> sites{site};
-    const Image image(file.bytes(), AdmitForTest(file.bytes()), {}, {}, {}, {},
-        Image::Initialization::immediate, {}, {}, {}, {},
-        Image::SyscallEncoding::original, {}, {}, false, std::nullopt,
-        nullptr, sites);
-    auto* image_caller = image.FindFunction("elf_gs_call_fixture");
-    auto* image_target = image.FindFunction("elf_gs_call_target");
-    if (!image_caller || !image_target)
-        throw std::runtime_error("Prepared control-flow image lost its fixture");
-    // Eager publication must already have happened during load, before any
-    // call_begin: acquire_guest_entry only resolves an already-published
-    // shadow and fails for unpublished ranges, unlike call_begin, which
-    // lazy-prepares on first use. If the eager publish loop in
-    // EnforcePreparedSiteCoverage is removed, this acquire fails and the
-    // test goes red instead of being rescued by the lazy path below.
-    {
-        winand_guest_code_identity identity{};
-        winand_guest_code_lease lease{};
-        if (winand_guest_jit_acquire_guest_entry(image_caller, &identity,
-                                                 &lease) != 0)
-            throw std::runtime_error(
-                "Prepared GS call range was not eagerly published at load");
-        auto* const eager_entry =
-            winand_guest_jit_lease_entry(&lease, image_caller);
-        const bool eager_shadow =
-            eager_entry && eager_entry != image_caller;
-        winand_guest_jit_release(&lease);
-        if (!eager_shadow)
-            throw std::runtime_error(
-                "Eagerly published GS call range has no shadow entry");
-    }
-    const winand::GuestGsTranslationScope scope;
-    auto* guest_state = winand_guest_thread_state_current();
-    if (!guest_state)
-        throw std::runtime_error("Prepared control-flow test has no GuestThreadState");
-    const auto original_gs = guest_state->guest_gs_base;
-    uintptr_t slots[]{0, reinterpret_cast<uintptr_t>(image_target)};
-    winand_set_guest_gs_base(reinterpret_cast<uintptr_t>(slots));
-    auto* entry = winand_guest_jit_call_begin(image_caller);
-    if (!entry || entry == image_caller)
-        throw std::runtime_error("Prepared GS call has no shadow dispatch entry");
-    const auto return_pc = reinterpret_cast<Load>(entry)();
-    winand_guest_jit_call_end();
-    winand_set_guest_gs_base(original_gs);
-    if (return_pc != reinterpret_cast<uintptr_t>(image_caller) + 8)
-        throw std::runtime_error("Prepared GS call lost the guest return PC");
-
-    // The same site outside every registered range must fail admission
-    // explicitly instead of leaving the original bytes to read host GS.
-    auto uncovered = site;
-    uncovered.address = caller_offset + 0x100000;
-    const std::vector<winand::elf::PreparedControlFlowSite> uncovered_sites{
-        uncovered};
-    bool rejected = false;
-    try {
-        const Image rejected_image(file.bytes(), AdmitForTest(file.bytes()),
-            {}, {}, {}, {}, Image::Initialization::immediate, {}, {}, {}, {},
-            Image::SyscallEncoding::original, {}, {}, false, std::nullopt,
-            nullptr, uncovered_sites);
-    } catch (const std::runtime_error& error) {
-        rejected = std::string_view(error.what()).find("control-flow") !=
-            std::string_view::npos;
-    }
-    if (!rejected)
-        throw std::runtime_error(
-            "Uncovered prepared GS call site was admitted without dispatch");
 }
 
 static void check_guest_gs_patch_execution(const winand::PackageFile& file) {
@@ -1911,7 +1742,6 @@ int wmain(int argc, wchar_t** argv) {
         const winand::PackageFile dependency_file(argv[2]);
         check_process_entry(argv[3]);
         check_code_source_immutability(dependency_file);
-        check_prepared_control_flow_dispatch(dependency_file);
         check_guest_gs_patch_execution(dependency_file);
         check_guest_fs_patch_execution(dependency_file);
         check_inline_syscall_execution(dependency_file);

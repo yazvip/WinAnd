@@ -191,7 +191,6 @@ struct TranslationSites {
     std::vector<uint64_t> gs;
     std::vector<uint64_t> syscalls;
     std::vector<uint64_t> fs;
-    std::vector<winand::elf::PreparedControlFlowSite> control_flow;
 };
 
 using PlanClock = std::chrono::steady_clock;
@@ -1645,20 +1644,6 @@ private:
                 sites.fs = std::move(packed->fs_sites);
                 sites.syscalls = std::move(packed->syscall_sites);
                 tls = std::move(packed->patches);
-                // Consume the WATLS007 control-flow table instead of
-                // validating and discarding it: elf::Image fences every
-                // site against registered ranges and publishes dispatch
-                // for FS/GS sites before the image can execute.
-                sites.control_flow.reserve(packed->control_flow_sites.size());
-                for (const auto& site : packed->control_flow_sites) {
-                    winand::elf::PreparedControlFlowSite converted{};
-                    converted.address = site.address;
-                    converted.kind = static_cast<std::uint8_t>(site.kind);
-                    converted.instruction_size = site.instruction_size;
-                    converted.flags = site.flags;
-                    converted.original = site.original;
-                    sites.control_flow.push_back(converted);
-                }
             } else {
                 auto binary_plan = path;
                 binary_plan += L".winand-tls.bin";
@@ -1765,7 +1750,7 @@ private:
                     return std::nullopt;
                 }, sites.gs, sites.syscalls, sites.fs,
                 syscall_encoding, tls, fused_syscalls, false,
-                preferred_base, capture_ptr, sites.control_flow);
+                preferred_base, capture_ptr);
             if (dependency_index != node.dependencies.size())
                 throw std::runtime_error("ELF dependency graph did not cover every DT_NEEDED entry");
             if (profile) {

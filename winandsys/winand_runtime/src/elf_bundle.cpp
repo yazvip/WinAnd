@@ -19,12 +19,9 @@ constexpr char kMagic[4] = {'W', 'F', 'B', '1'};
 // v6 carries private local ELF code ranges for lazy WUGE dispatch; v7 binds
 // snapshots to source-validated admission; v8 preserves pristine TLS code for
 // translation into generation-owned executable shadows; v9 stores complete,
-// canonical-address-layout payloads for direct copy-on-write file mapping;
-// v10 carries the prepared-plan site tables (TLS GS/FS, syscall, fused
-// syscall, control-flow) so restore re-applies the admission coverage
-// fence and FS/GS dispatch publication instead of trusting provenance.
-constexpr std::uint32_t kFormatVersion = 10;
-constexpr std::uint32_t kMinReadableVersion = 10;
+// canonical-address-layout payloads for direct copy-on-write file mapping.
+constexpr std::uint32_t kFormatVersion = 9;
+constexpr std::uint32_t kMinReadableVersion = 9;
 constexpr std::uint32_t kHeaderSize = 128;
 constexpr std::uint64_t kAlignment = 64 * 1024;
 constexpr ULONG kMemReservePlaceholder = 0x00040000;
@@ -265,21 +262,6 @@ bool WriteFrameworkBundle(const BundleData& bundle,
                 for (const auto& name : image.capture.import_names) manifest.Str(name);
                 manifest.U32(static_cast<std::uint32_t>(image.capture.thunk_sites.size()));
                 for (const auto& thunk : image.capture.thunk_sites) { manifest.U64(thunk.site_offset); manifest.U64(thunk.thunk_offset); manifest.U64(thunk.thunk_size); }
-                const auto write_site_spans = [&](const std::vector<PreparedSiteSpan>& sites) {
-                    manifest.U32(static_cast<std::uint32_t>(sites.size()));
-                    for (const auto& site : sites) { manifest.U64(site.address); manifest.U64(site.size); }
-                };
-                write_site_spans(image.capture.gs_sites);
-                write_site_spans(image.capture.fs_sites);
-                write_site_spans(image.capture.syscall_sites);
-                manifest.U32(static_cast<std::uint32_t>(image.capture.fused_syscalls.size()));
-                for (const auto& fused : image.capture.fused_syscalls) { manifest.U64(fused.address); manifest.U32(fused.number); }
-                manifest.U32(static_cast<std::uint32_t>(image.capture.prepared_control_flow_sites.size()));
-                for (const auto& site : image.capture.prepared_control_flow_sites) {
-                    manifest.U64(site.address); manifest.U32(site.kind);
-                    manifest.U32(site.instruction_size); manifest.U32(site.flags);
-                    manifest.Raw(site.original.data(), site.original.size());
-                }
                 manifest.U32(image.capture.admission.PolicyVersion()); manifest.U32(image.capture.admission.TlsFormatVersion());
                 manifest.U32(image.capture.admission.SyscallPlanVersion()); manifest.U32(image.capture.admission.CoverageFlags());
                 manifest.Raw(image.capture.admission.SourceSha256().data(), 32);
@@ -705,64 +687,6 @@ bool FrameworkBundle::ParseView(std::wstring& error) {
                 thunk.thunk_offset = m.U64();
                 thunk.thunk_size = m.U64();
                 image.capture.thunk_sites.push_back(thunk);
-            }
-            const auto read_site_spans = [&](std::vector<PreparedSiteSpan>& sites) {
-                const auto count = m.U32();
-                if (count > m.size / 16)
-                    throw std::runtime_error("Invalid prepared site count in framework bundle");
-                sites.reserve(count);
-                for (std::uint32_t s2 = 0; s2 < count; ++s2) {
-                    PreparedSiteSpan site;
-                    site.address = m.U64();
-                    site.size = m.U64();
-                    if (!site.size || site.size > 15 ||
-                        site.address > image.capture.allocation_size ||
-                        site.size > image.capture.allocation_size - site.address)
-                        throw std::runtime_error("Prepared site is outside the prepared image");
-                    sites.push_back(site);
-                }
-            };
-            read_site_spans(image.capture.gs_sites);
-            read_site_spans(image.capture.fs_sites);
-            read_site_spans(image.capture.syscall_sites);
-            const auto fused_count = m.U32();
-            if (fused_count > m.size / 12)
-                throw std::runtime_error("Invalid fused syscall count in framework bundle");
-            for (std::uint32_t s2 = 0; s2 < fused_count; ++s2) {
-                Image::FusedSyscallSite fused;
-                fused.address = m.U64();
-                fused.number = m.U32();
-                if (fused.address > image.capture.allocation_size ||
-                    7 > image.capture.allocation_size - fused.address)
-                    throw std::runtime_error("Fused syscall site is outside the prepared image");
-                image.capture.fused_syscalls.push_back(fused);
-            }
-            const auto control_flow_count = m.U32();
-            if (control_flow_count > m.size / 35)
-                throw std::runtime_error("Invalid control-flow site count in framework bundle");
-            for (std::uint32_t s2 = 0; s2 < control_flow_count; ++s2) {
-                PreparedControlFlowSite site;
-                site.address = m.U64();
-                const auto kind = m.U32();
-                const auto instruction_size = m.U32();
-                const auto flags = m.U32();
-                m.Need(site.original.size());
-                std::memcpy(site.original.data(), m.base + m.pos,
-                            site.original.size());
-                m.pos += site.original.size();
-                if (kind < 1 || kind > 6 || !instruction_size ||
-                    instruction_size > 15 ||
-                    (flags & ~PreparedControlFlowSite::kAllowedFlagsMask) != 0 ||
-                    flags == PreparedControlFlowSite::kAllowedFlagsMask ||
-                    site.address > image.capture.allocation_size ||
-                    instruction_size >
-                        image.capture.allocation_size - site.address)
-                    throw std::runtime_error("Invalid prepared control-flow site in framework bundle");
-                site.kind = static_cast<std::uint8_t>(kind);
-                site.instruction_size =
-                    static_cast<std::uint8_t>(instruction_size);
-                site.flags = static_cast<std::uint8_t>(flags);
-                image.capture.prepared_control_flow_sites.push_back(site);
             }
             image.capture.admission.policy_version_ = m.U32();
             image.capture.admission.tls_format_version_ = m.U32();

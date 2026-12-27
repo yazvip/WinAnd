@@ -870,8 +870,7 @@ Image::Image(Bytes bytes, GuestExecutionAdmission admission,
              std::span<const uint64_t> fs_sites, SyscallEncoding syscall_encoding,
              std::span<const PreparedTlsPatch> prepared_tls,
              std::span<const FusedSyscallSite> fused_syscalls, bool syscall_direct,
-             std::optional<std::uint64_t> preferred_base, SnapshotCapture* capture,
-             std::span<const PreparedControlFlowSite> prepared_control_flow) :
+             std::optional<std::uint64_t> preferred_base, SnapshotCapture* capture) :
     admission_(std::move(admission)), path_(guest_path) {
     if (!admission_.IsValid() || !admission_.MatchesExecutable(bytes))
         throw std::runtime_error("ELF executable admission is missing or does not match the mapped bytes");
@@ -1207,100 +1206,24 @@ Image::Image(Bytes bytes, GuestExecutionAdmission admission,
         }
 
         guest_code_ranges_.reserve(file.guest_code_ranges.size());
-        {
-            std::vector<PreparedCodeRange> exports;
-            exports.reserve(functions_.size());
-            for (const auto& function : functions_) {
-                if (!function.size) continue;
-                exports.push_back({
-                    reinterpret_cast<std::uintptr_t>(function.address) -
-                        reinterpret_cast<std::uintptr_t>(base),
-                    function.size});
-            }
-            std::vector<PreparedCodeRange> pieces;
-            for (const auto& range : file.guest_code_ranges) {
-                // A local (.eh_frame/PLT) range that partially overlaps an
-                // exported symbol keeps its uncovered head/tail registered;
-                // dropping it whole would leave the tail's prepared sites
-                // without dispatch.
-                for (const auto& piece : TrimRangeOutsideExports(
-                         {range.address, range.size}, exports)) {
-                    if (segment_at(piece.begin, piece.size, 1))
-                        pieces.push_back(piece);
-                }
-            }
-            // A trimmed piece can overlap another local range, and batch
-            // registration rejects overlapping batches outright, so merge
-            // overlapping pieces first. The covered union is unchanged,
-            // so the admission fence sees exactly the same coverage.
-            for (const auto& merged :
-                 MergeOverlappingPreparedCodeRanges(pieces)) {
-                if (segment_at(merged.begin, merged.size, 1)) {
-                    guest_code_ranges_.emplace_back(base + merged.begin,
-                                                    merged.size);
-                    continue;
-                }
-                // The merged span crosses an executable-segment boundary
-                // no single segment covers; keep the constituent pieces,
-                // trimmed against each other so they no longer overlap.
-                std::vector<PreparedCodeRange> accepted;
-                for (const auto& piece : pieces) {
-                    if (piece.begin >= merged.begin + merged.size ||
-                        merged.begin >= piece.begin + piece.size)
-                        continue;
-                    for (const auto& sub :
-                         TrimRangeOutsideExports(piece, accepted)) {
-                        accepted.push_back(sub);
-                        guest_code_ranges_.emplace_back(base + sub.begin,
-                                                        sub.size);
-                    }
-                }
-            }
+        for (const auto& range : file.guest_code_ranges) {
+            const auto overlaps_export = std::ranges::any_of(functions_,
+                [&](const Symbol& function) {
+                    const auto begin = reinterpret_cast<std::uintptr_t>(function.address) -
+                        reinterpret_cast<std::uintptr_t>(base);
+                    return range.address < begin + function.size &&
+                        begin < range.address + range.size;
+                });
+            if (!overlaps_export && segment_at(range.address, range.size, 1))
+                guest_code_ranges_.emplace_back(base + range.address, range.size);
         }
 
         function_index_.Build(functions_, [](const Symbol& symbol) -> const std::string& { return symbol.name; });
         object_index_.Build(objects_, [](const Symbol& symbol) -> const std::string& { return symbol.name; });
         tls_index_.Build(tls_symbols_, [](const auto& symbol) -> const std::string& { return symbol.first; });
 
-        // Prepared-plan site spans for the admission coverage fence. TLS
-        // instruction sizes come from the validated plan templates when
-        // present (GS records first, then FS); legacy site lists carry no
-        // size, so only the site start is fenced for those.
-        const auto tls_spans = [&](std::span<const std::uint64_t> sites,
-                                   std::size_t patch_offset) {
-            std::vector<PreparedSiteSpan> spans;
-            spans.reserve(sites.size());
-            for (std::size_t index = 0; index < sites.size(); ++index) {
-                std::uint64_t size = 1;
-                if (patch_offset + index < prepared_tls.size()) {
-                    const auto expected =
-                        prepared_tls[patch_offset + index].expected_size;
-                    if (expected >= 1 && expected <= 15) size = expected;
-                }
-                spans.push_back({sites[index], size});
-            }
-            return spans;
-        };
-        const auto gs_spans = tls_spans(gs_sites, 0);
-        const auto fs_spans = tls_spans(fs_sites, gs_sites.size());
-        std::vector<PreparedSiteSpan> syscall_spans;
-        syscall_spans.reserve(syscall_sites.size());
-        for (const auto address : syscall_sites)
-            syscall_spans.push_back({address, 2});
-        std::vector<PreparedSiteSpan> fused_spans;
-        fused_spans.reserve(fused_syscalls.size());
-        for (const auto& fused : fused_syscalls)
-            fused_spans.push_back({fused.address, 7});
-
         // The import audit exposes symbol addresses for dependency lookup only.
-        // Coverage is still fenced fail-closed; only dispatch publication
-        // is skipped because audit images are never registered or executed.
-        if (report_missing) {
-            EnforcePreparedSiteCoverage(gs_spans, fs_spans, syscall_spans,
-                                        fused_spans, prepared_control_flow,
-                                        false);
-            return;
-        }
+        if (report_missing) return;
         const auto relocations_done = profile ? ::GetTickCount64() : 0;
 
         std::vector<std::uintptr_t> initializers;
@@ -1608,11 +1531,6 @@ Image::Image(Bytes bytes, GuestExecutionAdmission admission,
             throw std::runtime_error(std::format(
                 "Cannot batch-register {} WUGE ELF code ranges",
                 guest_functions.size()));
-        // Consume every prepared-plan site table: fence coverage against
-        // the registered ranges and publish dispatch for FS/GS
-        // control-flow owners before initializers or any entry can run.
-        EnforcePreparedSiteCoverage(gs_spans, fs_spans, syscall_spans,
-                                    fused_spans, prepared_control_flow);
         if (profile) {
             const auto done = ::GetTickCount64();
             std::fprintf(stderr, "[WinAnd ELF] %s: deps(inclusive)=%llu ms, map+reloc=%llu ms, "
@@ -1668,13 +1586,6 @@ Image::Image(Bytes bytes, GuestExecutionAdmission admission,
                 capture->objects.push_back({symbol.name,
                     reinterpret_cast<std::uintptr_t>(symbol.address) -
                         reinterpret_cast<std::uintptr_t>(base), symbol.size});
-            capture->gs_sites = gs_spans;
-            capture->fs_sites = fs_spans;
-            capture->syscall_sites = syscall_spans;
-            capture->fused_syscalls.assign(fused_syscalls.begin(),
-                                           fused_syscalls.end());
-            capture->prepared_control_flow_sites.assign(
-                prepared_control_flow.begin(), prepared_control_flow.end());
             capture->tls_symbols = tls_symbols_;
             for (const auto entry : initializers_)
                 capture->initializers.push_back(entry -
@@ -1901,19 +1812,8 @@ Image::Image(std::string_view guest_path, const SnapshotCapture& snapshot,
             functions_.push_back({symbol.name,
                 base + symbol.offset, symbol.size});
         guest_code_ranges_.reserve(snapshot.guest_code_ranges.size());
-        {
-            // Captures from before piece merging (or hand-built bundles)
-            // can carry overlapping local ranges; batch registration
-            // rejects overlaps, so merge first. Union is unchanged.
-            std::vector<PreparedCodeRange> restored_ranges;
-            restored_ranges.reserve(snapshot.guest_code_ranges.size());
-            for (const auto& range : snapshot.guest_code_ranges)
-                restored_ranges.push_back({range.offset, range.size});
-            for (const auto& merged :
-                 MergeOverlappingPreparedCodeRanges(restored_ranges))
-                guest_code_ranges_.emplace_back(base + merged.begin,
-                                                merged.size);
-        }
+        for (const auto& range : snapshot.guest_code_ranges)
+            guest_code_ranges_.emplace_back(base + range.offset, range.size);
         objects_.reserve(snapshot.objects.size());
         for (const auto& symbol : snapshot.objects)
             objects_.push_back({symbol.name,
@@ -2049,18 +1949,6 @@ Image::Image(std::string_view guest_path, const SnapshotCapture& snapshot,
                     "Cannot batch-register {} restored WUGE ELF code ranges",
                     guest_functions.size()));
         }
-        // Restore re-applies the pristine-load admission fence from the
-        // captured site tables; provenance alone does not authorize sites
-        // outside registered ranges or unpublished FS/GS dispatch.
-        {
-            std::vector<PreparedSiteSpan> fused_spans;
-            fused_spans.reserve(snapshot.fused_syscalls.size());
-            for (const auto& fused : snapshot.fused_syscalls)
-                fused_spans.push_back({fused.address, 7});
-            EnforcePreparedSiteCoverage(
-                snapshot.gs_sites, snapshot.fs_sites, snapshot.syscall_sites,
-                fused_spans, snapshot.prepared_control_flow_sites);
-        }
         // Register trap PCs only once the code is executable and flushed, so
         // a faulting trap site can never dispatch into unbound fixups.
         for (const auto site : snapshot.trap_sites) {
@@ -2116,76 +2004,6 @@ Image::Image(std::string_view guest_path, const SnapshotCapture& snapshot,
     } catch (...) {
         Release();
         throw;
-    }
-}
-
-void Image::EnforcePreparedSiteCoverage(
-        std::span<const PreparedSiteSpan> gs_sites,
-        std::span<const PreparedSiteSpan> fs_sites,
-        std::span<const PreparedSiteSpan> syscall_sites,
-        std::span<const PreparedSiteSpan> fused_syscalls,
-        std::span<const PreparedControlFlowSite> control_flow_sites,
-        bool publish_dispatch) {
-    const auto base = reinterpret_cast<std::uintptr_t>(memory_);
-    std::vector<PreparedCodeRange> ranges;
-    ranges.reserve(functions_.size() + guest_code_ranges_.size());
-    for (const auto& function : functions_) {
-        if (!function.size) continue;
-        ranges.push_back({reinterpret_cast<std::uintptr_t>(function.address) -
-                              base,
-                          function.size});
-    }
-    for (const auto& [address, size] : guest_code_ranges_) {
-        ranges.push_back(
-            {reinterpret_cast<std::uintptr_t>(address) - base, size});
-    }
-
-    std::string error;
-    const auto fence = [&](const char* table,
-                           std::span<const PreparedSiteSpan> sites) {
-        if (!ValidatePreparedSiteCoverage(table, sites, ranges, error))
-            throw std::runtime_error(error + " in " + path_);
-    };
-    fence("tls-gs", gs_sites);
-    fence("tls-fs", fs_sites);
-    fence("syscall", syscall_sites);
-    fence("fused-syscall", fused_syscalls);
-    std::vector<PreparedSiteSpan> control_flow_spans;
-    control_flow_spans.reserve(control_flow_sites.size());
-    for (const auto& site : control_flow_sites)
-        control_flow_spans.push_back({site.address, site.instruction_size});
-    fence("control-flow", control_flow_spans);
-
-    const auto plan =
-        PlanPreparedControlFlowDispatch(control_flow_sites, ranges, error);
-    if (!plan) throw std::runtime_error(error + " in " + path_);
-    if (!publish_dispatch) return;
-
-    // The recorded original bytes must still be the mapped bytes; dispatch
-    // publication translates exactly those bytes into the shadow gate.
-    for (const auto& site : control_flow_sites) {
-        if (!site.has_segment_override()) continue;
-        if (site.address > memory_size_ ||
-            site.instruction_size > memory_size_ - site.address ||
-            std::memcmp(static_cast<const char*>(memory_) + site.address,
-                        site.original.data(), site.instruction_size) != 0)
-            throw std::runtime_error(std::format(
-                "Prepared control-flow bytes at guest address {:#x} do not "
-                "match the mapped ELF in {}", site.address, path_));
-    }
-    for (const auto& dispatch : *plan) {
-        // Publishing the owning range installs the UD2 gate for the site
-        // and registers it with DispatchGuestControlFlow under the
-        // range's generation lease; the callee lease and guest return PC
-        // then follow the existing guest-call protocol, so the lease is
-        // released by the callee RET gate back into this caller shadow.
-        if (winand_prepare_guest_image_code(
-                reinterpret_cast<const void*>(base + dispatch.range_begin)) != 0)
-            throw std::runtime_error(std::format(
-                "Cannot publish WUGE dispatch for {} prepared FS/GS "
-                "control-flow site(s) in guest range {:#x}+{:#x} in {}; "
-                "refusing admission", dispatch.segment_site_count,
-                dispatch.range_begin, dispatch.range_size, path_));
     }
 }
 

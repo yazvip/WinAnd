@@ -172,15 +172,9 @@ within one generation and across generations, with the cross-generation case
 preserving the root guest return. AOT plan integration, Android exception
 unwinding, and universal entry routing remain unsupported. Abandoned scopes are released at
 Bionic thread exit after guest destructors and pthread-key callbacks run.
-The WATLS planner records `callq *%gs:0x1d8` in `libart.so:0x22c9e1` in the
-WATLS007 control-flow table. The loader now consumes that table (and the TLS
-GS/FS, standalone syscall, and fused syscall tables) with a fail-closed
-coverage fence: every prepared site must lie inside a registered guest code
-range, and ranges owning FS/GS control-flow sites publish their shadow
-dispatch gate eagerly at load. Whether full AOSP staging now passes on
-Windows is not yet verified; an uncovered site or a range that cannot be
-translated rejects the image with the exact site address instead of
-executing the original bytes against the host segment base.
+The full Windows build remains blocked during AOSP preparation: the WATLS
+planner encounters `callq *%gs:0x1d8` in `libart.so:0x22c9e1`, but that
+prepared-plan path does not yet route CALL/RET through the common dispatcher.
 The experimental ART `CommitCode` detour has been removed because it did not
 register shadow code with ART or satisfy ART's metadata and execution-lifetime
 contracts. A configured ART JIT request now fails explicitly until those WUGE

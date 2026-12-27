@@ -372,14 +372,6 @@ target_link_libraries(winand_runtime_prepared_tls_plan_tests PRIVATE bcrypt)
 add_test(NAME winand_runtime.prepared_tls_plan
     COMMAND winand_runtime_prepared_tls_plan_tests)
 
-add_executable(winand_runtime_prepared_control_flow_tests
-    tests/prepared_control_flow_tests.cpp)
-winand_apply_defaults(winand_runtime_prepared_control_flow_tests)
-target_include_directories(winand_runtime_prepared_control_flow_tests PRIVATE
-    include)
-add_test(NAME winand_runtime.prepared_control_flow
-    COMMAND winand_runtime_prepared_control_flow_tests)
-
 add_library(winand_art_bridge SHARED src/art_bridge.cpp src/art_input_dispatcher.cpp
     src/art_software_renderer.cpp src/app_config.cpp src/app_oat_cache.cpp
     src/app_dex_file.cpp src/app_oat_inputs.cpp src/guest_process_start.cpp src/guest_fips.cpp
