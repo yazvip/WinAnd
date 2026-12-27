@@ -1,0 +1,29 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "WinAnd: Just My Code",
+            "type": "winand",
+            "request": "launch",
+            "program": "${command:winand.pickExecutable}",
+            "justMyCode": true,
+            "stopOnEntry": false,
+            "env": {
+                "WINAND_PROFILE_ELF": "1",
+                "WINAND_PROFILE_ELF_PHASES": "1"
+            }
+        },
+        {
+            "name": "WinAnd: All Code",
+            "type": "winand",
+            "request": "launch",
+            "program": "${command:winand.pickExecutable}",
+            "justMyCode": false,
+            "stopOnEntry": false,
+            "env": {
+                "WINAND_PROFILE_ELF": "1",
+                "WINAND_PROFILE_ELF_PHASES": "1"
+            }
+        }
+    ]
+}

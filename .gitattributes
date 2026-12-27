@@ -1,0 +1,14 @@
+* text=auto eol=crlf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.7z binary
+*.gz binary
+*.apk binary
+*.jar binary
+*.img binary
+*.dll binary
+*.exe binary
+*.so binary
