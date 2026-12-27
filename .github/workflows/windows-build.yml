@@ -98,7 +98,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         if: always()
-with:
+        with:
           name: winand-windows${{ inputs.aosp_staging && '-aosp' || '-source-only' }}
           path: artifact/winand
           retention-days: 14
